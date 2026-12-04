@@ -38,13 +38,21 @@ local panelstartpos  = nil
 local connections    = {}
 local ratings        = { 1200, 1600, 2000, 2500 }
 local ratingidx      = 1
+local running        = true
 
 local colorbest      = Color3.fromRGB(80, 160, 255)
 local colorsecond    = Color3.fromRGB(120, 230, 130)
 local colorworst     = Color3.fromRGB(235, 85, 85)
 
 -- prevent duplicate guis
-local guiparent = (gethui and gethui()) or localplayer:WaitForChild("PlayerGui")
+local guiparent = localplayer:WaitForChild("PlayerGui")
+if gethui then
+    local ok, hui = pcall(gethui)
+    if ok and hui and pcall(function() return hui.Name end) then
+        guiparent = hui
+    end
+end
+
 local existing = guiparent:FindFirstChild("MoveAssist")
 if existing then
     existing:Destroy()
@@ -152,6 +160,7 @@ local function cleararrows()
 end
 
 close.MouseButton1Click:Connect(function()
+    running = false
     cleararrows()
     for _, c in ipairs(connections) do
         c:Disconnect()
@@ -172,12 +181,7 @@ local function drawarrow(tag, move, color)
 end
 
 task.spawn(function()
-    while task.wait(0.25) do
-        if not gui.Parent then
-            cleararrows()
-            break
-        end
-
+    while running and task.wait(0.25) do
         local sexsision = app.session
 
         if not sexsision or sexsision.kind ~= "online" or sexsision.over then
