@@ -1,7 +1,13 @@
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
 local cloneref = cloneref or function(o) return o end
 local queue_on_teleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+local genv = (getgenv and getgenv()) or _G
 
-if queue_on_teleport then
+if queue_on_teleport and not genv.moveassist_queued then
+    genv.moveassist_queued = true
     queue_on_teleport([[
         loadstring(game:HttpGet("https://raw.githubusercontent.com/jojois0/scripts/refs/heads/main/rochess/1.lua"))()
     ]])
@@ -17,11 +23,12 @@ local services = setmetatable({}, {
 
 local players = services.Players
 local userinputservice = services.UserInputService
+local replicatedstorage = services.ReplicatedStorage
 local localplayer = players.LocalPlayer
 
-local app = require(game.ReplicatedStorage.ChessClient.App)
-local mastermindbotplayer = require(game.ReplicatedStorage.Chess.VortexBot)
-local boardhelper = require(game.ReplicatedStorage.Chess.Engine)
+local app = require(replicatedstorage:WaitForChild("ChessClient"):WaitForChild("App"))
+local mastermindbotplayer = require(replicatedstorage:WaitForChild("Chess"):WaitForChild("VortexBot"))
+local boardhelper = require(replicatedstorage:WaitForChild("Chess"):WaitForChild("Engine"))
 
 -- variables
 local lasttimeplayed = -1
@@ -29,9 +36,12 @@ local dragging       = false
 local dragstart      = nil
 local panelstartpos  = nil
 local connections    = {}
+local ratings        = { 1200, 1600, 2000, 2500 }
+local ratingidx      = 1
 
 -- prevent duplicate guis
-local existing = localplayer:WaitForChild("PlayerGui"):FindFirstChild("MoveAssist")
+local guiparent = (gethui and gethui()) or localplayer:WaitForChild("PlayerGui")
+local existing = guiparent:FindFirstChild("MoveAssist")
 if existing then
     existing:Destroy()
 end
@@ -41,7 +51,7 @@ local gui = Instance.new("ScreenGui")
 gui.Name = "MoveAssist"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.Parent = localplayer:WaitForChild("PlayerGui")
+gui.Parent = guiparent
 
 local panel = Instance.new("Frame")
 panel.Size = UDim2.fromOffset(190, 70)
@@ -59,7 +69,7 @@ titlebar.BorderSizePixel = 0
 titlebar.Parent = panel
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -25, 1, 0)
+title.Size = UDim2.new(1, -64, 1, 0)
 title.Position = UDim2.fromOffset(8, 0)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.Code
@@ -68,6 +78,16 @@ title.TextColor3 = Color3.fromRGB(200, 200, 200)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Text = "move assist"
 title.Parent = titlebar
+
+local ratingbtn = Instance.new("TextButton")
+ratingbtn.Size = UDim2.fromOffset(36, 22)
+ratingbtn.Position = UDim2.new(1, -56, 0, 0)
+ratingbtn.BackgroundTransparency = 1
+ratingbtn.Font = Enum.Font.Code
+ratingbtn.TextSize = 12
+ratingbtn.TextColor3 = Color3.fromRGB(160, 160, 160)
+ratingbtn.Text = tostring(ratings[ratingidx])
+ratingbtn.Parent = titlebar
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(20, 22)
@@ -90,6 +110,12 @@ status.TextXAlignment = Enum.TextXAlignment.Left
 status.TextYAlignment = Enum.TextYAlignment.Top
 status.Text = "Join a Game"
 status.Parent = panel
+
+table.insert(connections, ratingbtn.MouseButton1Click:Connect(function()
+    ratingidx = (ratingidx % #ratings) + 1
+    ratingbtn.Text = tostring(ratings[ratingidx])
+    lasttimeplayed = -1
+end))
 
 table.insert(connections, titlebar.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -133,7 +159,7 @@ task.spawn(function()
             cleararrow()
             break
         end
-        
+
         local sexsision = app.session
 
         if not sexsision or sexsision.kind ~= "online" or sexsision.over then
@@ -153,7 +179,7 @@ task.spawn(function()
         elseif #sexsision.ucis ~= lasttimeplayed then
             status.Text = "Thinking..."
             local ok, thesigmamove = pcall(function()
-                return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = 1200 }, {})
+                return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = ratings[ratingidx] }, {})
             end)
 
             if ok and type(thesigmamove) == "string" and #thesigmamove >= 4 then
@@ -163,7 +189,7 @@ task.spawn(function()
                 pcall(function()
                     app.board:setArrow("best", boardhelper.algToIndex64(whereitwas), boardhelper.algToIndex64(whereitgoes), Color3.fromRGB(120, 230, 130), 0.2)
                 end)
-                
+
                 lasttimeplayed = #sexsision.ucis
                 status.Text = promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes)
             else
