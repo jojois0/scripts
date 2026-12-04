@@ -41,6 +41,7 @@ local connections    = {}
 local ratings        = { 1600, 2000, 2500, 3000 }
 local ratingidx      = 1
 local allowallmodes  = true
+local showthreat     = true
 local running        = true
 
 local colorbest      = Color3.fromRGB(80, 160, 255)
@@ -88,7 +89,7 @@ gui.IgnoreGuiInset = true
 gui.Parent = guiparent
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(205, 70)
+panel.Size = UDim2.fromOffset(225, 70)
 panel.Position = UDim2.fromOffset(12, 68)
 panel.BackgroundColor3 = Color3.fromRGB(15, 15, 17)
 panel.BorderSizePixel = 1
@@ -103,7 +104,7 @@ titlebar.BorderSizePixel = 0
 titlebar.Parent = panel
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -92, 1, 0)
+title.Size = UDim2.new(1, -128, 1, 0)
 title.Position = UDim2.fromOffset(8, 0)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.Code
@@ -112,6 +113,26 @@ title.TextColor3 = Color3.fromRGB(200, 200, 200)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Text = "move assist"
 title.Parent = titlebar
+
+local recalcbtn = Instance.new("TextButton")
+recalcbtn.Size = UDim2.fromOffset(18, 22)
+recalcbtn.Position = UDim2.new(1, -120, 0, 0)
+recalcbtn.BackgroundTransparency = 1
+recalcbtn.Font = Enum.Font.Code
+recalcbtn.TextSize = 12
+recalcbtn.TextColor3 = Color3.fromRGB(160, 160, 160)
+recalcbtn.Text = "r"
+recalcbtn.Parent = titlebar
+
+local threatbtn = Instance.new("TextButton")
+threatbtn.Size = UDim2.fromOffset(18, 22)
+threatbtn.Position = UDim2.new(1, -102, 0, 0)
+threatbtn.BackgroundTransparency = 1
+threatbtn.Font = Enum.Font.Code
+threatbtn.TextSize = 12
+threatbtn.TextColor3 = colorbest
+threatbtn.Text = "t"
+threatbtn.Parent = titlebar
 
 local modebtn = Instance.new("TextButton")
 modebtn.Size = UDim2.fromOffset(28, 22)
@@ -163,6 +184,27 @@ local function setstatus(txt)
     end)
 end
 
+local function cleararrows()
+    pcall(function()
+        app.board:setArrow("best", nil)
+        app.board:setArrow("threat", nil)
+    end)
+end
+
+table.insert(connections, recalcbtn.MouseButton1Click:Connect(function()
+    cleararrows()
+    lasttimeplayed = -1
+    lastturn = nil
+end))
+
+table.insert(connections, threatbtn.MouseButton1Click:Connect(function()
+    showthreat = not showthreat
+    threatbtn.TextColor3 = showthreat and colorbest or Color3.fromRGB(95, 95, 100)
+    cleararrows()
+    lasttimeplayed = -1
+    lastturn = nil
+end))
+
 table.insert(connections, modebtn.MouseButton1Click:Connect(function()
     allowallmodes = not allowallmodes
     modebtn.Text = allowallmodes and "all" or "onl"
@@ -188,7 +230,11 @@ end))
 table.insert(connections, userinputservice.InputChanged:Connect(function(input)
     if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
         local d = input.Position - dragstart
-        panel.Position = UDim2.new(panelstartpos.X.Scale, panelstartpos.X.Offset + d.X, panelstartpos.Y.Scale, panelstartpos.Y.Offset + d.Y)
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+        local x = math.clamp(panelstartpos.X.Offset + d.X, 0, math.max(0, vp.X - panel.AbsoluteSize.X))
+        local y = math.clamp(panelstartpos.Y.Offset + d.Y, 0, math.max(0, vp.Y - panel.AbsoluteSize.Y))
+        panel.Position = UDim2.fromOffset(x, y)
     end
 end))
 
@@ -197,13 +243,6 @@ table.insert(connections, userinputservice.InputEnded:Connect(function(input)
         dragging = false
     end
 end))
-
-local function cleararrows()
-    pcall(function()
-        app.board:setArrow("best", nil)
-        app.board:setArrow("threat", nil)
-    end)
-end
 
 close.MouseButton1Click:Connect(function()
     running = false
@@ -296,6 +335,11 @@ local function step()
             setstatus("No move found")
         end
     else
+        if not showthreat then
+            setstatus("Wait for your turn")
+            return
+        end
+
         local ok, threatmove = true, bookmove
         if not threatmove then
             setstatus("Opponent turn...")
