@@ -3,7 +3,7 @@ local queue_on_teleport = queue_on_teleport or queueonteleport or (syn and syn.q
 
 if queue_on_teleport then
     queue_on_teleport([[
-        loadstring(game:HttpGet(""))()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/jojois0/scripts/refs/heads/main/rochess/1.lua"))()
     ]])
 end
 
