@@ -197,6 +197,8 @@ task.spawn(function()
 
             if movecount ~= lasttimeplayed or myturn ~= lastturn then
                 cleararrows()
+                lasttimeplayed = movecount
+                lastturn = myturn
 
                 if myturn then
                     status.Text = "Thinking..."
@@ -206,6 +208,7 @@ task.spawn(function()
                     end)
 
                     if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount then
+                        lasttimeplayed = -1
                         continue
                     end
 
@@ -214,23 +217,17 @@ task.spawn(function()
                         local whereitwas, whereitgoes = bestmove:sub(1, 2), bestmove:sub(3, 4)
                         local promo = bestmove:sub(5, 5)
                         status.Text = promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes)
-                        lasttimeplayed = movecount
-                        lastturn = myturn
 
-                        task.spawn(function()
-                            local ok2, worstmove = pcall(function()
-                                return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = 100 }, {})
-                            end)
-                            if running and app.session == sexsision and #sexsision.ucis == movecount and sexsision:isMyTurn() then
-                                if ok2 and type(worstmove) == "string" and #worstmove >= 4 and worstmove ~= bestmove then
-                                    drawarrow("worst", worstmove, colorworst)
-                                end
-                            end
+                        local ok2, worstmove = pcall(function()
+                            return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = 400 }, {})
                         end)
+                        if running and app.session == sexsision and #sexsision.ucis == movecount and sexsision:isMyTurn() then
+                            if ok2 and type(worstmove) == "string" and #worstmove >= 4 and worstmove ~= bestmove then
+                                drawarrow("worst", worstmove, colorworst)
+                            end
+                        end
                     else
                         status.Text = "No move found"
-                        lasttimeplayed = movecount
-                        lastturn = myturn
                     end
                 else
                     status.Text = "Opponent turn..."
@@ -240,6 +237,7 @@ task.spawn(function()
                     end)
 
                     if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount or sexsision:isMyTurn() then
+                        lasttimeplayed = -1
                         continue
                     end
 
@@ -250,9 +248,6 @@ task.spawn(function()
                     else
                         status.Text = "Wait for your turn"
                     end
-
-                    lasttimeplayed = movecount
-                    lastturn = myturn
                 end
             end
         end
