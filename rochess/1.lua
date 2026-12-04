@@ -38,12 +38,33 @@ local dragging       = false
 local dragstart      = nil
 local panelstartpos  = nil
 local connections    = {}
-local ratings        = { 1200, 1600, 2000, 2500 }
+local ratings        = { 1600, 2000, 2500, 3000 }
 local ratingidx      = 1
+local allowallmodes  = true
 local running        = true
 
 local colorbest      = Color3.fromRGB(80, 160, 255)
-local colorworst     = Color3.fromRGB(235, 85, 85)
+local startfen       = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+local openingbook = {
+    [""] = "e2e4",
+    ["e2e4"] = "c7c5",
+    ["e2e4 e7e5"] = "g1f3",
+    ["e2e4 e7e5 g1f3"] = "b8c6",
+    ["e2e4 e7e5 g1f3 b8c6"] = "f1b5",
+    ["e2e4 c7c5"] = "g1f3",
+    ["e2e4 c7c5 g1f3"] = "d7d6",
+    ["e2e4 c7c5 g1f3 d7d6"] = "d2d4",
+    ["e2e4 e7e6"] = "d2d4",
+    ["e2e4 c7c6"] = "d2d4",
+    ["d2d4"] = "g8f6",
+    ["d2d4 d7d5"] = "c2c4",
+    ["d2d4 d7d5 c2c4"] = "e7e6",
+    ["d2d4 g8f6"] = "c2c4",
+    ["d2d4 g8f6 c2c4"] = "e7e6",
+    ["c2c4"] = "e7e5",
+    ["g1f3"] = "d7d5",
+}
 
 -- prevent duplicate guis
 local guiparent = localplayer:WaitForChild("PlayerGui")
@@ -67,7 +88,7 @@ gui.IgnoreGuiInset = true
 gui.Parent = guiparent
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(190, 70)
+panel.Size = UDim2.fromOffset(205, 70)
 panel.Position = UDim2.fromOffset(12, 68)
 panel.BackgroundColor3 = Color3.fromRGB(15, 15, 17)
 panel.BorderSizePixel = 1
@@ -82,7 +103,7 @@ titlebar.BorderSizePixel = 0
 titlebar.Parent = panel
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -64, 1, 0)
+title.Size = UDim2.new(1, -92, 1, 0)
 title.Position = UDim2.fromOffset(8, 0)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.Code
@@ -91,6 +112,16 @@ title.TextColor3 = Color3.fromRGB(200, 200, 200)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Text = "move assist"
 title.Parent = titlebar
+
+local modebtn = Instance.new("TextButton")
+modebtn.Size = UDim2.fromOffset(28, 22)
+modebtn.Position = UDim2.new(1, -84, 0, 0)
+modebtn.BackgroundTransparency = 1
+modebtn.Font = Enum.Font.Code
+modebtn.TextSize = 12
+modebtn.TextColor3 = Color3.fromRGB(160, 160, 160)
+modebtn.Text = "all"
+modebtn.Parent = titlebar
 
 local ratingbtn = Instance.new("TextButton")
 ratingbtn.Size = UDim2.fromOffset(36, 22)
@@ -132,6 +163,13 @@ local function setstatus(txt)
     end)
 end
 
+table.insert(connections, modebtn.MouseButton1Click:Connect(function()
+    allowallmodes = not allowallmodes
+    modebtn.Text = allowallmodes and "all" or "onl"
+    lasttimeplayed = -1
+    lastturn = nil
+end))
+
 table.insert(connections, ratingbtn.MouseButton1Click:Connect(function()
     ratingidx = (ratingidx % #ratings) + 1
     ratingbtn.Text = tostring(ratings[ratingidx])
@@ -163,7 +201,6 @@ end))
 local function cleararrows()
     pcall(function()
         app.board:setArrow("best", nil)
-        app.board:setArrow("worst", nil)
         app.board:setArrow("threat", nil)
     end)
 end
@@ -189,10 +226,17 @@ local function drawarrow(tag, move, color)
     end)
 end
 
+local function getbookmove(sexsision, ucis)
+    if sexsision.startFen and sexsision.startFen ~= "" and sexsision.startFen ~= startfen then
+        return nil
+    end
+    return openingbook[table.concat(ucis, " ")]
+end
+
 local function step()
     local sexsision = app.session
 
-    if not sexsision or sexsision.kind ~= "online" or sexsision.over or type(sexsision.ucis) ~= "table" then
+    if not sexsision or (not allowallmodes and sexsision.kind ~= "online") or sexsision.over or type(sexsision.ucis) ~= "table" then
         setstatus("Join a Game")
         if lasttimeplayed ~= -1 or lastturn ~= nil or lastsession ~= nil then
             cleararrows()
@@ -205,7 +249,10 @@ local function step()
 
     local movecount = #sexsision.ucis
     local turnok, myturn = pcall(function()
-        return sexsision:isMyTurn()
+        if type(sexsision.isMyTurn) == "function" then
+            return sexsision:isMyTurn()
+        end
+        return true
     end)
     if not turnok then
         return
@@ -220,12 +267,17 @@ local function step()
     lasttimeplayed = movecount
     lastturn = myturn
 
+    local ucis = table.clone(sexsision.ucis)
+    local bookmove = getbookmove(sexsision, ucis)
+
     if myturn then
-        setstatus("Thinking...")
-        local ucis = table.clone(sexsision.ucis)
-        local ok, bestmove = pcall(function()
-            return mastermindbotplayer.think(sexsision.startFen, ucis, { rating = ratings[ratingidx] }, {})
-        end)
+        local ok, bestmove = true, bookmove
+        if not bestmove then
+            setstatus("Thinking...")
+            ok, bestmove = pcall(function()
+                return mastermindbotplayer.think(sexsision.startFen, ucis, { rating = ratings[ratingidx] }, {})
+            end)
+        end
 
         if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount then
             lasttimeplayed = -1
@@ -237,19 +289,6 @@ local function step()
             local whereitwas, whereitgoes = bestmove:sub(1, 2), bestmove:sub(3, 4)
             local promo = bestmove:sub(5, 5)
             setstatus(promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes))
-
-            local ok2, worstmove = pcall(function()
-                return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = 400 }, {})
-            end)
-
-            if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount then
-                lasttimeplayed = -1
-                return
-            end
-
-            if ok2 and type(worstmove) == "string" and #worstmove >= 4 and worstmove ~= bestmove then
-                drawarrow("worst", worstmove, colorworst)
-            end
         else
             if not ok then
                 warn("[moveassist] think error:", bestmove)
@@ -257,11 +296,13 @@ local function step()
             setstatus("No move found")
         end
     else
-        setstatus("Opponent turn...")
-        local ucis = table.clone(sexsision.ucis)
-        local ok, threatmove = pcall(function()
-            return mastermindbotplayer.think(sexsision.startFen, ucis, { rating = ratings[ratingidx] }, {})
-        end)
+        local ok, threatmove = true, bookmove
+        if not threatmove then
+            setstatus("Opponent turn...")
+            ok, threatmove = pcall(function()
+                return mastermindbotplayer.think(sexsision.startFen, ucis, { rating = ratings[ratingidx] }, {})
+            end)
+        end
 
         if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount then
             lasttimeplayed = -1
