@@ -39,6 +39,10 @@ local connections    = {}
 local ratings        = { 1200, 1600, 2000, 2500 }
 local ratingidx      = 1
 
+local colorbest      = Color3.fromRGB(80, 160, 255)
+local colorsecond    = Color3.fromRGB(120, 230, 130)
+local colorworst     = Color3.fromRGB(235, 85, 85)
+
 -- prevent duplicate guis
 local guiparent = (gethui and gethui()) or localplayer:WaitForChild("PlayerGui")
 local existing = guiparent:FindFirstChild("MoveAssist")
@@ -138,25 +142,39 @@ table.insert(connections, userinputservice.InputEnded:Connect(function(input)
     end
 end))
 
+local function cleararrows()
+    pcall(function()
+        app.board:setArrow("best", nil)
+        app.board:setArrow("second", nil)
+        app.board:setArrow("worst", nil)
+        app.board:setArrow("threat", nil)
+    end)
+end
+
 close.MouseButton1Click:Connect(function()
-    pcall(function() app.board:setArrow("best", nil) end)
+    cleararrows()
     for _, c in ipairs(connections) do
         c:Disconnect()
     end
     gui:Destroy()
 end)
 
-
 -- logic / the main stuff
 
-local function cleararrow()
-    pcall(function() app.board:setArrow("best", nil) end)
+local function drawarrow(tag, move, color)
+    if type(move) ~= "string" or #move < 4 then
+        return
+    end
+    local fromsq, tosq = move:sub(1, 2), move:sub(3, 4)
+    pcall(function()
+        app.board:setArrow(tag, boardhelper.algToIndex64(fromsq), boardhelper.algToIndex64(tosq), color, 0.2)
+    end)
 end
 
 task.spawn(function()
     while task.wait(0.25) do
         if not gui.Parent then
-            cleararrow()
+            cleararrows()
             break
         end
 
@@ -165,35 +183,59 @@ task.spawn(function()
         if not sexsision or sexsision.kind ~= "online" or sexsision.over then
             status.Text = "Join a Game"
             if lasttimeplayed ~= -1 then
-                cleararrow()
+                cleararrows()
                 lasttimeplayed = -1
             end
-
-        elseif not sexsision:isMyTurn() then
-            if #sexsision.ucis ~= lasttimeplayed then
-                cleararrow()
-                lasttimeplayed = -1
-            end
-            status.Text = "Wait for your turn"
 
         elseif #sexsision.ucis ~= lasttimeplayed then
-            status.Text = "Thinking..."
-            local ok, thesigmamove = pcall(function()
-                return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = ratings[ratingidx] }, {})
-            end)
+            local movecount = #sexsision.ucis
+            local myturn = sexsision:isMyTurn()
+            cleararrows()
 
-            if ok and type(thesigmamove) == "string" and #thesigmamove >= 4 then
-                local whereitwas, whereitgoes = thesigmamove:sub(1, 2), thesigmamove:sub(3, 4)
-                local promo = thesigmamove:sub(5, 5)
-
-                pcall(function()
-                    app.board:setArrow("best", boardhelper.algToIndex64(whereitwas), boardhelper.algToIndex64(whereitgoes), Color3.fromRGB(120, 230, 130), 0.2)
+            if myturn then
+                status.Text = "Thinking..."
+                local ok, bestmove = pcall(function()
+                    return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = ratings[ratingidx] }, {})
                 end)
 
-                lasttimeplayed = #sexsision.ucis
-                status.Text = promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes)
+                if ok and type(bestmove) == "string" and #bestmove >= 4 then
+                    drawarrow("best", bestmove, colorbest)
+
+                    local ok2, secondmove = pcall(function()
+                        return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = math.max(400, ratings[ratingidx] - 500) }, {})
+                    end)
+                    if ok2 and type(secondmove) == "string" and #secondmove >= 4 and secondmove ~= bestmove then
+                        drawarrow("second", secondmove, colorsecond)
+                    end
+
+                    local ok3, worstmove = pcall(function()
+                        return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = 100 }, {})
+                    end)
+                    if ok3 and type(worstmove) == "string" and #worstmove >= 4 and worstmove ~= bestmove and worstmove ~= secondmove then
+                        drawarrow("worst", worstmove, colorworst)
+                    end
+
+                    local whereitwas, whereitgoes = bestmove:sub(1, 2), bestmove:sub(3, 4)
+                    local promo = bestmove:sub(5, 5)
+                    status.Text = promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes)
+                    lasttimeplayed = movecount
+                else
+                    status.Text = "No move found"
+                end
             else
-                status.Text = "No move found"
+                status.Text = "Opponent turn..."
+                local ok, threatmove = pcall(function()
+                    return mastermindbotplayer.think(sexsision.startFen, table.clone(sexsision.ucis), { rating = ratings[ratingidx] }, {})
+                end)
+
+                if ok and type(threatmove) == "string" and #threatmove >= 4 then
+                    drawarrow("threat", threatmove, colorbest)
+                    local whereitwas, whereitgoes = threatmove:sub(1, 2), threatmove:sub(3, 4)
+                    status.Text = "threat: " .. whereitwas .. " > " .. whereitgoes
+                    lasttimeplayed = movecount
+                else
+                    status.Text = "Wait for your turn"
+                end
             end
         end
     end
