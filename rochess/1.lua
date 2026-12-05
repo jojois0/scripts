@@ -237,13 +237,17 @@ if app.board and app.board.overlayLayer then
             end
             local function applyhl()
                 if btn and btn.Parent then
-                    btn.BackgroundColor3 = colorbest
-                    btn.BackgroundTransparency = 0.2
+                    if btn.BackgroundColor3 ~= colorbest then
+                        btn.BackgroundColor3 = colorbest
+                    end
+                    if btn.BackgroundTransparency ~= 0.2 then
+                        btn.BackgroundTransparency = 0.2
+                    end
                 end
             end
             applyhl()
-            btn.MouseLeave:Connect(applyhl)
-            btn.SelectionLost:Connect(applyhl)
+            btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(applyhl)
+            btn:GetPropertyChangedSignal("BackgroundTransparency"):Connect(applyhl)
         end)
     end))
 end
