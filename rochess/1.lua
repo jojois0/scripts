@@ -40,8 +40,10 @@ local lastsession    = nil
 local lasttimeplayed = -1
 local lastturn       = nil
 local currentpromo   = nil
+local activearrow    = nil
 local thinktoken     = 0
 local hookedoverlay  = nil
+local hookedarrows   = nil
 local dragging       = false
 local draginput      = nil
 local dragstart      = nil
@@ -201,11 +203,23 @@ end
 
 local function cleararrows()
     currentpromo = nil
+    activearrow = nil
     pcall(function()
         if app.board then
             app.board:setArrow("ubest", nil)
             app.board:setArrow("uthreat", nil)
         end
+    end)
+end
+
+local function drawarrow(tag, move, color)
+    if type(move) ~= "string" or #move < 4 or not app.board then
+        return
+    end
+    activearrow = { tag = tag, move = move, color = color }
+    local fromsq, tosq = move:sub(1, 2), move:sub(3, 4)
+    pcall(function()
+        app.board:setArrow(tag, boardhelper.algToIndex64(fromsq), boardhelper.algToIndex64(tosq), color, 0.2)
     end)
 end
 
@@ -247,41 +261,59 @@ if cam then
     end))
 end
 
-local function hookoverlay()
-    local overlay = app.board and app.board.overlayLayer
-    if not overlay or overlay == hookedoverlay then
+local function hookboard()
+    if not app.board then
         return
     end
-    hookedoverlay = overlay
-    table.insert(connections, overlay.ChildAdded:Connect(function(child)
-        if not running or child.Name ~= "PromoColumn" or not currentpromo then
-            return
-        end
-        local code = promomap[currentpromo:lower()]
-        if not code then
-            return
-        end
-        task.spawn(function()
-            local btn = child:WaitForChild("Choice" .. code, 2)
-            if not running or not btn or not btn.Parent then
+
+    local overlay = app.board.overlayLayer
+    if overlay and overlay ~= hookedoverlay then
+        hookedoverlay = overlay
+        table.insert(connections, overlay.ChildAdded:Connect(function(child)
+            if not running or child.Name ~= "PromoColumn" or not currentpromo then
                 return
             end
-            local function applyhl()
+            local code = promomap[currentpromo:lower()]
+            if not code then
+                return
+            end
+            task.spawn(function()
+                local btn = child:WaitForChild("Choice" .. code, 2)
                 if not running or not btn or not btn.Parent then
                     return
                 end
-                if btn.BackgroundColor3 ~= colorbest then
-                    btn.BackgroundColor3 = colorbest
+                local function applyhl()
+                    if not running or not btn or not btn.Parent then
+                        return
+                    end
+                    if btn.BackgroundColor3 ~= colorbest then
+                        btn.BackgroundColor3 = colorbest
+                    end
+                    if btn.BackgroundTransparency ~= 0.2 then
+                        btn.BackgroundTransparency = 0.2
+                    end
                 end
-                if btn.BackgroundTransparency ~= 0.2 then
-                    btn.BackgroundTransparency = 0.2
-                end
+                applyhl()
+                table.insert(connections, btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(applyhl))
+                table.insert(connections, btn:GetPropertyChangedSignal("BackgroundTransparency"):Connect(applyhl))
+            end)
+        end))
+    end
+
+    local arrowlayer = app.board.arrowLayer
+    if arrowlayer and arrowlayer ~= hookedarrows then
+        hookedarrows = arrowlayer
+        table.insert(connections, arrowlayer.ChildRemoved:Connect(function()
+            if not running or not activearrow then
+                return
             end
-            applyhl()
-            table.insert(connections, btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(applyhl))
-            table.insert(connections, btn:GetPropertyChangedSignal("BackgroundTransparency"):Connect(applyhl))
-        end)
-    end))
+            task.defer(function()
+                if running and activearrow and app.board and app.board.arrows and not app.board.arrows[activearrow.tag] then
+                    drawarrow(activearrow.tag, activearrow.move, activearrow.color)
+                end
+            end)
+        end))
+    end
 end
 
 local function resetturn()
@@ -336,16 +368,6 @@ end))
 
 table.insert(connections, close.Activated:Connect(cleanup))
 
-local function drawarrow(tag, move, color)
-    if type(move) ~= "string" or #move < 4 or not app.board then
-        return
-    end
-    local fromsq, tosq = move:sub(1, 2), move:sub(3, 4)
-    pcall(function()
-        app.board:setArrow(tag, boardhelper.algToIndex64(fromsq), boardhelper.algToIndex64(tosq), color, 0.2)
-    end)
-end
-
 local function getbookmove(sexsision, ucis)
     if sexsision.startFen and sexsision.startFen ~= "" and sexsision.startFen ~= startfen then
         return nil
@@ -378,7 +400,7 @@ local function runthink(sexsision, movecount, token)
 end
 
 local function step()
-    hookoverlay()
+    hookboard()
 
     local sexsision = app.session
     if not sexsision or (not allowallmodes and sexsision.kind ~= "online") or sexsision.over or type(sexsision.ucis) ~= "table" then
