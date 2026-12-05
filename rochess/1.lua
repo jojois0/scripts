@@ -6,6 +6,11 @@ local cloneref = cloneref or function(o) return o end
 local queue_on_teleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
 local genv = (getgenv and getgenv()) or _G
 
+if type(genv.moveassist_cleanup) == "function" then
+    pcall(genv.moveassist_cleanup)
+    genv.moveassist_cleanup = nil
+end
+
 if queue_on_teleport and not genv.moveassist_queued then
     genv.moveassist_queued = true
     queue_on_teleport([[
@@ -31,11 +36,12 @@ local app = require(replicatedstorage:WaitForChild("ChessClient"):WaitForChild("
 local mastermindbotplayer = require(replicatedstorage:WaitForChild("Chess"):WaitForChild("VortexBot"))
 local boardhelper = require(replicatedstorage:WaitForChild("Chess"):WaitForChild("Engine"))
 
--- variables
 local lastsession    = nil
 local lasttimeplayed = -1
 local lastturn       = nil
 local currentpromo   = nil
+local thinktoken     = 0
+local hookedoverlay  = nil
 local dragging       = false
 local draginput      = nil
 local dragstart      = nil
@@ -77,7 +83,6 @@ local openingbook = {
     ["g1f3"] = "d7d5",
 }
 
--- prevent duplicate guis
 local guiparent = localplayer:WaitForChild("PlayerGui")
 if gethui then
     local ok, hui = pcall(gethui)
@@ -91,7 +96,6 @@ if existing then
     existing:Destroy()
 end
 
--- gui
 local gui = Instance.new("ScreenGui")
 gui.Name = "MoveAssist"
 gui.ResetOnSpawn = false
@@ -198,10 +202,35 @@ end
 local function cleararrows()
     currentpromo = nil
     pcall(function()
-        app.board:setArrow("ubest", nil)
-        app.board:setArrow("uthreat", nil)
+        if app.board then
+            app.board:setArrow("ubest", nil)
+            app.board:setArrow("uthreat", nil)
+        end
     end)
 end
+
+local function cleanup()
+    if not running then
+        return
+    end
+    running = false
+    thinktoken = thinktoken + 1
+    cleararrows()
+    for _, c in ipairs(connections) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(connections)
+    if gui and gui.Parent then
+        gui:Destroy()
+    end
+    if genv.moveassist_cleanup == cleanup then
+        genv.moveassist_cleanup = nil
+    end
+end
+
+genv.moveassist_cleanup = cleanup
 
 local function clamppos(x, y)
     local cam = worksvc.CurrentCamera
@@ -218,8 +247,13 @@ if cam then
     end))
 end
 
-if app.board and app.board.overlayLayer then
-    table.insert(connections, app.board.overlayLayer.ChildAdded:Connect(function(child)
+local function hookoverlay()
+    local overlay = app.board and app.board.overlayLayer
+    if not overlay or overlay == hookedoverlay then
+        return
+    end
+    hookedoverlay = overlay
+    table.insert(connections, overlay.ChildAdded:Connect(function(child)
         if not running or child.Name ~= "PromoColumn" or not currentpromo then
             return
         end
@@ -227,57 +261,54 @@ if app.board and app.board.overlayLayer then
         if not code then
             return
         end
-        task.defer(function()
-            if not child.Parent then
-                return
-            end
-            local btn = child:FindFirstChild("Choice" .. code)
-            if not btn then
+        task.spawn(function()
+            local btn = child:WaitForChild("Choice" .. code, 2)
+            if not running or not btn or not btn.Parent then
                 return
             end
             local function applyhl()
-                if btn and btn.Parent then
-                    if btn.BackgroundColor3 ~= colorbest then
-                        btn.BackgroundColor3 = colorbest
-                    end
-                    if btn.BackgroundTransparency ~= 0.2 then
-                        btn.BackgroundTransparency = 0.2
-                    end
+                if not running or not btn or not btn.Parent then
+                    return
+                end
+                if btn.BackgroundColor3 ~= colorbest then
+                    btn.BackgroundColor3 = colorbest
+                end
+                if btn.BackgroundTransparency ~= 0.2 then
+                    btn.BackgroundTransparency = 0.2
                 end
             end
             applyhl()
-            btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(applyhl)
-            btn:GetPropertyChangedSignal("BackgroundTransparency"):Connect(applyhl)
+            table.insert(connections, btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(applyhl))
+            table.insert(connections, btn:GetPropertyChangedSignal("BackgroundTransparency"):Connect(applyhl))
         end)
     end))
 end
 
-table.insert(connections, recalcbtn.Activated:Connect(function()
+local function resetturn()
+    thinktoken = thinktoken + 1
     cleararrows()
     lasttimeplayed = -1
     lastturn = nil
-end))
+end
+
+table.insert(connections, recalcbtn.Activated:Connect(resetturn))
 
 table.insert(connections, threatbtn.Activated:Connect(function()
     showthreat = not showthreat
     threatbtn.TextColor3 = showthreat and colorbest or Color3.fromRGB(95, 95, 100)
-    cleararrows()
-    lasttimeplayed = -1
-    lastturn = nil
+    resetturn()
 end))
 
 table.insert(connections, modebtn.Activated:Connect(function()
     allowallmodes = not allowallmodes
     modebtn.Text = allowallmodes and "all" or "onl"
-    lasttimeplayed = -1
-    lastturn = nil
+    resetturn()
 end))
 
 table.insert(connections, ratingbtn.Activated:Connect(function()
     ratingidx = (ratingidx % #ratings) + 1
     ratingbtn.Text = tostring(ratings[ratingidx])
-    lasttimeplayed = -1
-    lastturn = nil
+    resetturn()
 end))
 
 table.insert(connections, titlebar.InputBegan:Connect(function(input)
@@ -303,19 +334,10 @@ table.insert(connections, userinputservice.InputEnded:Connect(function(input)
     end
 end))
 
-table.insert(connections, close.Activated:Connect(function()
-    running = false
-    cleararrows()
-    for _, c in ipairs(connections) do
-        c:Disconnect()
-    end
-    gui:Destroy()
-end))
-
--- logic / the main stuff
+table.insert(connections, close.Activated:Connect(cleanup))
 
 local function drawarrow(tag, move, color)
-    if type(move) ~= "string" or #move < 4 then
+    if type(move) ~= "string" or #move < 4 or not app.board then
         return
     end
     local fromsq, tosq = move:sub(1, 2), move:sub(3, 4)
@@ -331,9 +353,34 @@ local function getbookmove(sexsision, ucis)
     return openingbook[table.concat(ucis, " ")]
 end
 
-local function step()
-    local sexsision = app.session
+local function runthink(sexsision, movecount, token)
+    local fen, ucis
+    if type(sexsision.searchArgs) == "function" then
+        local ok, f, u = pcall(function()
+            return sexsision:searchArgs()
+        end)
+        if ok then
+            fen, ucis = f, u
+        end
+    end
+    if not ucis then
+        fen = sexsision.startFen
+        ucis = table.clone(sexsision.ucis)
+    end
 
+    return pcall(function()
+        return mastermindbotplayer.think(fen, ucis, { rating = ratings[ratingidx] }, {
+            cancelled = function()
+                return not running or thinktoken ~= token or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount
+            end
+        })
+    end)
+end
+
+local function step()
+    hookoverlay()
+
+    local sexsision = app.session
     if not sexsision or (not allowallmodes and sexsision.kind ~= "online") or sexsision.over or type(sexsision.ucis) ~= "table" then
         setstatus("Join a Game")
         if lasttimeplayed ~= -1 or lastturn ~= nil or lastsession ~= nil then
@@ -360,6 +407,9 @@ local function step()
         return
     end
 
+    thinktoken = thinktoken + 1
+    local token = thinktoken
+
     cleararrows()
     lastsession = sexsision
     lasttimeplayed = movecount
@@ -372,12 +422,10 @@ local function step()
         local ok, bestmove = true, bookmove
         if not bestmove then
             setstatus("Thinking...")
-            ok, bestmove = pcall(function()
-                return mastermindbotplayer.think(sexsision.startFen, ucis, { rating = ratings[ratingidx] }, {})
-            end)
+            ok, bestmove = runthink(sexsision, movecount, token)
         end
 
-        if not running or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
+        if not running or thinktoken ~= token or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
             lasttimeplayed = -1
             return
         end
@@ -400,12 +448,10 @@ local function step()
         local ok, threatmove = true, bookmove
         if not threatmove then
             setstatus("Opponent turn...")
-            ok, threatmove = pcall(function()
-                return mastermindbotplayer.think(sexsision.startFen, ucis, { rating = ratings[ratingidx] }, {})
-            end)
+            ok, threatmove = runthink(sexsision, movecount, token)
         end
 
-        if not running or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
+        if not running or thinktoken ~= token or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
             lasttimeplayed = -1
             return
         end
