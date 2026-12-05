@@ -35,6 +35,7 @@ local boardhelper = require(replicatedstorage:WaitForChild("Chess"):WaitForChild
 local lastsession    = nil
 local lasttimeplayed = -1
 local lastturn       = nil
+local currentpromo   = nil
 local dragging       = false
 local draginput      = nil
 local dragstart      = nil
@@ -49,11 +50,11 @@ local running        = true
 local colorbest      = Color3.fromRGB(80, 160, 255)
 local startfen       = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
-local promoicons = {
-    q = "♛",
-    r = "♜",
-    b = "♝",
-    n = "♞",
+local promomap = {
+    q = 5,
+    r = 4,
+    b = 3,
+    n = 2,
 }
 
 local openingbook = {
@@ -186,29 +187,6 @@ status.TextYAlignment = Enum.TextYAlignment.Top
 status.Text = "Join a Game"
 status.Parent = panel
 
-local promobadge = Instance.new("TextLabel")
-promobadge.Name = "PromoBadge"
-promobadge.Size = UDim2.fromOffset(26, 26)
-promobadge.AnchorPoint = Vector2.new(0.5, 0.5)
-promobadge.BackgroundColor3 = Color3.fromRGB(15, 15, 17)
-promobadge.BackgroundTransparency = 0.1
-promobadge.BorderSizePixel = 0
-promobadge.Font = Enum.Font.SourceSansBold
-promobadge.TextSize = 20
-promobadge.Visible = false
-promobadge.ZIndex = 10
-promobadge.Parent = gui
-
-local promocorner = Instance.new("UICorner")
-promocorner.CornerRadius = UDim.new(1, 0)
-promocorner.Parent = promobadge
-
-local promostroke = Instance.new("UIStroke")
-promostroke.Thickness = 1.5
-promostroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-promostroke.Color = colorbest
-promostroke.Parent = promobadge
-
 local function setstatus(txt)
     pcall(function()
         if status.Text ~= txt then
@@ -218,12 +196,10 @@ local function setstatus(txt)
 end
 
 local function cleararrows()
+    currentpromo = nil
     pcall(function()
-        app.board:setArrow("best", nil)
-        app.board:setArrow("threat", nil)
-    end)
-    pcall(function()
-        promobadge.Visible = false
+        app.board:setArrow("ubest", nil)
+        app.board:setArrow("uthreat", nil)
     end)
 end
 
@@ -239,6 +215,36 @@ local cam = worksvc.CurrentCamera
 if cam then
     table.insert(connections, cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
         clamppos(panel.Position.X.Offset, panel.Position.Y.Offset)
+    end))
+end
+
+if app.board and app.board.overlayLayer then
+    table.insert(connections, app.board.overlayLayer.ChildAdded:Connect(function(child)
+        if not running or child.Name ~= "PromoColumn" or not currentpromo then
+            return
+        end
+        local code = promomap[currentpromo:lower()]
+        if not code then
+            return
+        end
+        task.defer(function()
+            if not child.Parent then
+                return
+            end
+            local btn = child:FindFirstChild("Choice" .. code)
+            if not btn then
+                return
+            end
+            local function applyhl()
+                if btn and btn.Parent then
+                    btn.BackgroundColor3 = colorbest
+                    btn.BackgroundTransparency = 0.2
+                end
+            end
+            applyhl()
+            btn.MouseLeave:Connect(applyhl)
+            btn.SelectionLost:Connect(applyhl)
+        end)
     end))
 end
 
@@ -304,86 +310,14 @@ end))
 
 -- logic / the main stuff
 
-local function getsquarepos(alg)
-    local idx = boardhelper.algToIndex64(alg)
-    local board = app.board
-    if not board then
-        return nil
-    end
-
-    local sq = nil
-    local containers = { board.squares, board.tiles, board.squareFrames, board.cells }
-    for _, c in ipairs(containers) do
-        if type(c) == "table" then
-            sq = c[idx] or c[alg] or c[tostring(idx)]
-            if sq then
-                break
-            end
-        end
-    end
-
-    if not sq and typeof(board.frame) == "Instance" then
-        sq = board.frame:FindFirstChild(alg, true) or board.frame:FindFirstChild(tostring(idx), true)
-    end
-
-    if typeof(sq) == "Instance" then
-        if sq:IsA("GuiObject") then
-            return sq.AbsolutePosition + sq.AbsoluteSize * 0.5
-        elseif sq:IsA("BasePart") then
-            local curcam = worksvc.CurrentCamera
-            if curcam then
-                local pos, onscreen = curcam:WorldToViewportPoint(sq.Position)
-                if onscreen then
-                    return Vector2.new(pos.X, pos.Y)
-                end
-            end
-        end
-    end
-
-    return nil
-end
-
-local function showpromobadge(fromsq, tosq, promo)
-    local icon = promoicons[promo:lower()]
-    if not icon then
-        promobadge.Visible = false
-        return
-    end
-
-    local p1 = getsquarepos(fromsq)
-    local p2 = getsquarepos(tosq)
-    if not p1 or not p2 then
-        promobadge.Visible = false
-        return
-    end
-
-    local mid = (p1 + p2) * 0.5
-    local dir = p2 - p1
-    local perp = dir.Magnitude > 1 and Vector2.new(-dir.Y, dir.X).Unit or Vector2.new(1, 0)
-    local pos = mid + perp * 22
-
-    local iswhite = tosq:sub(2, 2) == "8"
-    promobadge.Text = icon
-    promobadge.TextColor3 = iswhite and Color3.fromRGB(245, 245, 248) or Color3.fromRGB(20, 20, 24)
-    promobadge.BackgroundColor3 = iswhite and Color3.fromRGB(22, 22, 26) or Color3.fromRGB(225, 225, 232)
-    promobadge.Position = UDim2.fromOffset(pos.X, pos.Y)
-    promobadge.Visible = true
-end
-
 local function drawarrow(tag, move, color)
     if type(move) ~= "string" or #move < 4 then
         return
     end
     local fromsq, tosq = move:sub(1, 2), move:sub(3, 4)
-    local promo = move:sub(5, 5)
     pcall(function()
         app.board:setArrow(tag, boardhelper.algToIndex64(fromsq), boardhelper.algToIndex64(tosq), color, 0.2)
     end)
-    if promo ~= "" then
-        pcall(showpromobadge, fromsq, tosq, promo)
-    else
-        promobadge.Visible = false
-    end
 end
 
 local function getbookmove(sexsision, ucis)
@@ -445,9 +379,10 @@ local function step()
         end
 
         if ok and type(bestmove) == "string" and #bestmove >= 4 then
-            drawarrow("best", bestmove, colorbest)
-            local whereitwas, whereitgoes = bestmove:sub(1, 2), bestmove:sub(3, 4)
             local promo = bestmove:sub(5, 5)
+            currentpromo = promo ~= "" and promo or nil
+            drawarrow("ubest", bestmove, colorbest)
+            local whereitwas, whereitgoes = bestmove:sub(1, 2), bestmove:sub(3, 4)
             setstatus(promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes))
         else
             setstatus("No move found")
@@ -472,7 +407,7 @@ local function step()
         end
 
         if ok and type(threatmove) == "string" and #threatmove >= 4 then
-            drawarrow("threat", threatmove, colorbest)
+            drawarrow("uthreat", threatmove, colorbest)
             local whereitwas, whereitgoes = threatmove:sub(1, 2), threatmove:sub(3, 4)
             local promo = threatmove:sub(5, 5)
             setstatus(promo ~= "" and ("threat: " .. whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or ("threat: " .. whereitwas .. " > " .. whereitgoes))
