@@ -24,6 +24,7 @@ local services = setmetatable({}, {
 local players = services.Players
 local userinputservice = services.UserInputService
 local replicatedstorage = services.ReplicatedStorage
+local worksvc = services.Workspace
 local localplayer = players.LocalPlayer
 
 local app = require(replicatedstorage:WaitForChild("ChessClient"):WaitForChild("App"))
@@ -35,6 +36,7 @@ local lastsession    = nil
 local lasttimeplayed = -1
 local lastturn       = nil
 local dragging       = false
+local draginput      = nil
 local dragstart      = nil
 local panelstartpos  = nil
 local connections    = {}
@@ -101,6 +103,7 @@ local titlebar = Instance.new("Frame")
 titlebar.Size = UDim2.new(1, 0, 0, 22)
 titlebar.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
 titlebar.BorderSizePixel = 0
+titlebar.Active = true
 titlebar.Parent = panel
 
 local title = Instance.new("TextLabel")
@@ -191,13 +194,28 @@ local function cleararrows()
     end)
 end
 
-table.insert(connections, recalcbtn.MouseButton1Click:Connect(function()
+local function clamppos(x, y)
+    local cam = worksvc.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+    local maxx = math.max(0, vp.X - panel.AbsoluteSize.X)
+    local maxy = math.max(0, vp.Y - panel.AbsoluteSize.Y)
+    panel.Position = UDim2.fromOffset(math.clamp(x, 0, maxx), math.clamp(y, 0, maxy))
+end
+
+local cam = worksvc.CurrentCamera
+if cam then
+    table.insert(connections, cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+        clamppos(panel.Position.X.Offset, panel.Position.Y.Offset)
+    end))
+end
+
+table.insert(connections, recalcbtn.Activated:Connect(function()
     cleararrows()
     lasttimeplayed = -1
     lastturn = nil
 end))
 
-table.insert(connections, threatbtn.MouseButton1Click:Connect(function()
+table.insert(connections, threatbtn.Activated:Connect(function()
     showthreat = not showthreat
     threatbtn.TextColor3 = showthreat and colorbest or Color3.fromRGB(95, 95, 100)
     cleararrows()
@@ -205,14 +223,14 @@ table.insert(connections, threatbtn.MouseButton1Click:Connect(function()
     lastturn = nil
 end))
 
-table.insert(connections, modebtn.MouseButton1Click:Connect(function()
+table.insert(connections, modebtn.Activated:Connect(function()
     allowallmodes = not allowallmodes
     modebtn.Text = allowallmodes and "all" or "onl"
     lasttimeplayed = -1
     lastturn = nil
 end))
 
-table.insert(connections, ratingbtn.MouseButton1Click:Connect(function()
+table.insert(connections, ratingbtn.Activated:Connect(function()
     ratingidx = (ratingidx % #ratings) + 1
     ratingbtn.Text = tostring(ratings[ratingidx])
     lasttimeplayed = -1
@@ -222,38 +240,36 @@ end))
 table.insert(connections, titlebar.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         dragging      = true
+        draginput     = input
         dragstart     = input.Position
         panelstartpos = panel.Position
     end
 end))
 
 table.insert(connections, userinputservice.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+    if dragging and (input == draginput or input.UserInputType == Enum.UserInputType.MouseMovement) then
         local d = input.Position - dragstart
-        local cam = workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
-        local x = math.clamp(panelstartpos.X.Offset + d.X, 0, math.max(0, vp.X - panel.AbsoluteSize.X))
-        local y = math.clamp(panelstartpos.Y.Offset + d.Y, 0, math.max(0, vp.Y - panel.AbsoluteSize.Y))
-        panel.Position = UDim2.fromOffset(x, y)
+        clamppos(panelstartpos.X.Offset + d.X, panelstartpos.Y.Offset + d.Y)
     end
 end))
 
 table.insert(connections, userinputservice.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = false
+    if input == draginput then
+        dragging  = false
+        draginput = nil
     end
 end))
 
-close.MouseButton1Click:Connect(function()
+table.insert(connections, close.Activated:Connect(function()
     running = false
     cleararrows()
     for _, c in ipairs(connections) do
         c:Disconnect()
     end
     gui:Destroy()
-end)
+end))
 
--- logic / the main stuff
+-- main stuff
 
 local function drawarrow(tag, move, color)
     if type(move) ~= "string" or #move < 4 then
@@ -318,7 +334,7 @@ local function step()
             end)
         end
 
-        if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount then
+        if not running or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
             lasttimeplayed = -1
             return
         end
@@ -329,9 +345,6 @@ local function step()
             local promo = bestmove:sub(5, 5)
             setstatus(promo ~= "" and (whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or (whereitwas .. " > " .. whereitgoes))
         else
-            if not ok then
-                warn("[moveassist] think error:", bestmove)
-            end
             setstatus("No move found")
         end
     else
@@ -348,7 +361,7 @@ local function step()
             end)
         end
 
-        if not running or app.session ~= sexsision or #sexsision.ucis ~= movecount then
+        if not running or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
             lasttimeplayed = -1
             return
         end
@@ -358,9 +371,6 @@ local function step()
             local whereitwas, whereitgoes = threatmove:sub(1, 2), threatmove:sub(3, 4)
             setstatus("threat: " .. whereitwas .. " > " .. whereitgoes)
         else
-            if not ok then
-                warn("[moveassist] threat error:", threatmove)
-            end
             setstatus("Wait for your turn")
         end
     end
@@ -368,9 +378,6 @@ end
 
 task.spawn(function()
     while running and task.wait(0.1) do
-        local ok, err = pcall(step)
-        if not ok then
-            warn("[moveassist] loop error:", err)
-        end
+        pcall(step)
     end
 end)
