@@ -7,7 +7,9 @@ local userinputservice = game:GetService("UserInputService")
 local worksvc = game:GetService("Workspace")
 local localplayer = players.LocalPlayer
 
-local engine = loadstring(game:HttpGet("https://raw.githubusercontent.com/jojois0/scripts/refs/heads/main/chess%20duels%20/engine.luau"))()
+local engine = loadstring(
+    game:HttpGet("https://raw.githubusercontent.com/jojois0/scripts/refs/heads/main/chess%20duels%20/engine.luau"))()
+
 local rules = engine.rules
 
 local connections = {}
@@ -20,34 +22,29 @@ local function addconn(sig, fn)
     return c
 end
 
-local glyphs = {
-    [1] = "♙",
-    [2] = "♘",
-    [3] = "♗",
-    [4] = "♖",
-    [5] = "♕",
-    [6] = "♔",
-    [-1] = "♟",
-    [-2] = "♞",
-    [-3] = "♝",
-    [-4] = "♜",
-    [-5] = "♛",
-    [-6] = "♚",
+local pieceimages = {
+    [1] = "rbxassetid://115225807911302",
+    [2] = "rbxassetid://89764885361194",
+    [3] = "rbxassetid://80281927019132",
+    [4] = "rbxassetid://103391638779841",
+    [5] = "rbxassetid://118620401880741",
+    [6] = "rbxassetid://115164967554779",
+    [-1] = "rbxassetid://70452849677091",
+    [-2] = "rbxassetid://136899428984320",
+    [-3] = "rbxassetid://101214090182304",
+    [-4] = "rbxassetid://110879867494108",
+    [-5] = "rbxassetid://94821738771746",
+    [-6] = "rbxassetid://139566358250123",
 }
 
-local promolist = {
-    { code = 5, sym = "♕", bsym = "♛" },
-    { code = 4, sym = "♖", bsym = "♜" },
-    { code = 3, sym = "♗", bsym = "♝" },
-    { code = 2, sym = "♘", bsym = "♞" },
-}
+local promolist = { 5, 4, 3, 2 }
 
 local files = "abcdefgh"
-local lightcol = Color3.fromRGB(196, 200, 208)
-local darkcol = Color3.fromRGB(76, 86, 100)
-local selcol = Color3.fromRGB(175, 160, 76)
-local lastcol = Color3.fromRGB(122, 144, 96)
-local checkcol = Color3.fromRGB(185, 68, 68)
+local lightcol = Color3.fromRGB(184, 188, 176)
+local darkcol = Color3.fromRGB(98, 114, 96)
+local selcol = Color3.fromRGB(194, 178, 86)
+local lastcol = Color3.fromRGB(168, 172, 92)
+local checkcol = Color3.fromRGB(190, 74, 74)
 local colorbest = Color3.fromRGB(80, 160, 255)
 local sqsize = 44
 local boardpx = sqsize * 8
@@ -144,7 +141,7 @@ local function createboard()
 
     local frame = Instance.new("Frame")
     frame.Name = "boardframe"
-    frame.Size = UDim2.fromOffset(boardpx + 2, boardpx + 24)
+    frame.Size = UDim2.fromOffset(boardpx + 12, boardpx + 34)
     frame.Position = UDim2.fromOffset(252, 68)
     frame.BackgroundColor3 = Color3.fromRGB(15, 15, 17)
     frame.BorderSizePixel = 1
@@ -195,8 +192,10 @@ local function createboard()
     local grid = Instance.new("Frame")
     grid.Name = "grid"
     grid.Size = UDim2.fromOffset(boardpx, boardpx)
-    grid.Position = UDim2.fromOffset(1, 23)
+    grid.Position = UDim2.fromOffset(6, 28)
     grid.BackgroundTransparency = 1
+    grid.BorderSizePixel = 1
+    grid.BorderColor3 = Color3.fromRGB(48, 50, 54)
     grid.ClipsDescendants = true
     grid.Parent = frame
 
@@ -224,6 +223,7 @@ local function createboard()
     local botgen = 0
     local arrowdata = {}
     local squares = {}
+    local pieces = {}
     local dots = {}
     local ranklabels = {}
     local filelabels = {}
@@ -452,24 +452,32 @@ local function createboard()
             bycode[m.promo] = m
         end
 
-        for i, item in ipairs(promolist) do
+        for i, code in ipairs(promolist) do
             local btn = Instance.new("TextButton")
-            btn.Name = "Choice" .. item.code
+            btn.Name = "Choice" .. code
             btn.Size = UDim2.fromOffset(sqsize, sqsize)
             btn.Position = UDim2.fromOffset(0, (i - 1) * sqsize)
-            btn.BackgroundColor3 = Color3.fromRGB(36, 36, 42)
+            btn.BackgroundColor3 = Color3.fromRGB(32, 34, 38)
             btn.BackgroundTransparency = 0
-            btn.BorderSizePixel = 0
-            btn.Font = Enum.Font.Code
-            btn.TextSize = 28
-            btn.Text = session.st.turn == 1 and item.sym or item.bsym
-            btn.TextColor3 = session.st.turn == 1 and Color3.fromRGB(250, 250, 255)
-                or Color3.fromRGB(20, 22, 26)
+            btn.BorderSizePixel = 1
+            btn.BorderColor3 = Color3.fromRGB(58, 60, 66)
+            btn.Text = ""
             btn.ZIndex = 23
             btn.Parent = col
 
+            local img = Instance.new("ImageLabel")
+            img.Size = UDim2.fromOffset(36, 36)
+            img.AnchorPoint = Vector2.new(0.5, 0.5)
+            img.Position = UDim2.fromScale(0.5, 0.5)
+            img.BackgroundTransparency = 1
+            img.ScaleType = Enum.ScaleType.Fit
+            img.Image = pieceimages[session.st.turn * code] or ""
+            img.Active = false
+            img.ZIndex = 24
+            img.Parent = btn
+
             addconn(btn.Activated, function()
-                local chosen = bycode[item.code]
+                local chosen = bycode[code]
                 if chosen then
                     commitmove(chosen)
                 end
@@ -506,21 +514,27 @@ local function createboard()
             sq.BackgroundColor3 = bg
 
             local p = b[idx]
-            if p ~= 0 then
-                sq.Text = glyphs[p] or ""
-                sq.TextColor3 = p > 0 and Color3.fromRGB(252, 252, 255)
-                    or Color3.fromRGB(16, 18, 22)
-                sq.TextStrokeTransparency = p > 0 and 0.45 or 0.85
+            local img = pieces[idx]
+            local id = pieceimages[p]
+            if id then
+                img.Image = id
+                img.Visible = true
             else
-                sq.Text = ""
+                img.Visible = false
             end
             dots[idx].Visible = legalmap[idx] == true
         end
 
         for i = 1, 8 do
+            local rlight = (i % 2) == 1
             ranklabels[i].Text = tostring(flipped and i or (9 - i))
+            ranklabels[i].TextColor3 = rlight and Color3.fromRGB(72, 84, 70)
+                or Color3.fromRGB(196, 200, 190)
+            local flight = (i % 2) == 0
             local fi = flipped and (9 - i) or i
             filelabels[i].Text = string.sub(files, fi, fi)
+            filelabels[i].TextColor3 = flight and Color3.fromRGB(72, 84, 70)
+                or Color3.fromRGB(196, 200, 190)
         end
 
         btitle.Text = session.result and ("chess: " .. session.result) or "chess board"
@@ -569,26 +583,40 @@ local function createboard()
         sq.Name = "sq_" .. idx
         sq.Size = UDim2.fromOffset(sqsize, sqsize)
         sq.BorderSizePixel = 0
-        sq.Font = Enum.Font.Code
-        sq.TextSize = 28
-        sq.TextStrokeColor3 = Color3.fromRGB(20, 20, 24)
+        sq.Text = ""
         sq.AutoButtonColor = false
         sq.ZIndex = 2
         sq.Parent = grid
 
+        local pimg = Instance.new("ImageLabel")
+        pimg.Size = UDim2.fromOffset(38, 38)
+        pimg.AnchorPoint = Vector2.new(0.5, 0.5)
+        pimg.Position = UDim2.fromScale(0.5, 0.5)
+        pimg.BackgroundTransparency = 1
+        pimg.ScaleType = Enum.ScaleType.Fit
+        pimg.Active = false
+        pimg.Visible = false
+        pimg.ZIndex = 5
+        pimg.Parent = sq
+
         local dot = Instance.new("Frame")
-        dot.Size = UDim2.fromOffset(12, 12)
+        dot.Size = UDim2.fromOffset(11, 11)
         dot.AnchorPoint = Vector2.new(0.5, 0.5)
         dot.Position = UDim2.fromScale(0.5, 0.5)
-        dot.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
-        dot.BackgroundTransparency = 0.45
+        dot.BackgroundColor3 = Color3.fromRGB(20, 24, 22)
+        dot.BackgroundTransparency = 0.5
         dot.BorderSizePixel = 0
         dot.Active = false
         dot.Visible = false
-        dot.ZIndex = 5
+        dot.ZIndex = 7
         dot.Parent = sq
 
+        local dcorner = Instance.new("UICorner")
+        dcorner.CornerRadius = UDim.new(1, 0)
+        dcorner.Parent = dot
+
         squares[idx] = sq
+        pieces[idx] = pimg
         dots[idx] = dot
         addconn(sq.Activated, function()
             clickedsquare(idx)
