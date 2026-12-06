@@ -42,11 +42,12 @@ local promolist = {
     { code = 2, sym = "♘", bsym = "♞" },
 }
 
-local lightcol = Color3.fromRGB(205, 210, 218)
-local darkcol = Color3.fromRGB(96, 112, 132)
-local selcol = Color3.fromRGB(190, 175, 85)
-local lastcol = Color3.fromRGB(145, 165, 105)
-local checkcol = Color3.fromRGB(200, 82, 82)
+local files = "abcdefgh"
+local lightcol = Color3.fromRGB(196, 200, 208)
+local darkcol = Color3.fromRGB(76, 86, 100)
+local selcol = Color3.fromRGB(175, 160, 76)
+local lastcol = Color3.fromRGB(122, 144, 96)
+local checkcol = Color3.fromRGB(185, 68, 68)
 local colorbest = Color3.fromRGB(80, 160, 255)
 local sqsize = 44
 local boardpx = sqsize * 8
@@ -54,11 +55,7 @@ local boardpx = sqsize * 8
 local lastsession = nil
 local lasttimeplayed = -1
 local lastturn = nil
-local currentpromo = nil
-local activearrow = nil
 local thinktoken = 0
-local hookedoverlay = nil
-local hookedarrows = nil
 local dragging = false
 local draginput = nil
 local dragstart = nil
@@ -70,13 +67,6 @@ local showthreat = true
 local running = true
 
 local startfen = rules.startfen
-
-local promomap = {
-    q = 5,
-    r = 4,
-    b = 3,
-    n = 2,
-}
 
 local openingbook = {
     [""] = "e2e4",
@@ -101,8 +91,6 @@ local openingbook = {
 local app = nil
 
 local function cleararrows()
-    currentpromo = nil
-    activearrow = nil
     pcall(function()
         if app and app.board then
             app.board:setarrow("ubest", nil)
@@ -216,6 +204,7 @@ local function createboard()
     arrowlayer.Name = "arrowlayer"
     arrowlayer.Size = UDim2.fromScale(1, 1)
     arrowlayer.BackgroundTransparency = 1
+    arrowlayer.Active = false
     arrowlayer.ZIndex = 15
     arrowlayer.Parent = grid
 
@@ -223,6 +212,7 @@ local function createboard()
     overlaylayer.Name = "overlaylayer"
     overlaylayer.Size = UDim2.fromScale(1, 1)
     overlaylayer.BackgroundTransparency = 1
+    overlaylayer.Active = false
     overlaylayer.ZIndex = 20
     overlaylayer.Parent = grid
 
@@ -235,6 +225,8 @@ local function createboard()
     local arrowdata = {}
     local squares = {}
     local dots = {}
+    local ranklabels = {}
+    local filelabels = {}
 
     local function idxtopos(idx)
         local z = idx - 1
@@ -300,6 +292,7 @@ local function createboard()
         holder.Name = "arrow_" .. tag
         holder.Size = UDim2.fromScale(1, 1)
         holder.BackgroundTransparency = 1
+        holder.Active = false
         holder.ZIndex = 15
         holder.Parent = arrowlayer
 
@@ -317,6 +310,7 @@ local function createboard()
         shaft.BackgroundColor3 = color
         shaft.BackgroundTransparency = trans
         shaft.BorderSizePixel = 0
+        shaft.Active = false
         shaft.ZIndex = 15
         shaft.Parent = holder
 
@@ -332,6 +326,7 @@ local function createboard()
             wing.BackgroundColor3 = color
             wing.BackgroundTransparency = trans
             wing.BorderSizePixel = 0
+            wing.Active = false
             wing.ZIndex = 16
             wing.Parent = holder
         end
@@ -388,7 +383,13 @@ local function createboard()
     end
 
     maybebotmove = function()
-        if session.over or session.kind ~= "bot" or session.st.turn == playerside or botbusy then
+        if
+            not running
+            or session.over
+            or session.kind ~= "bot"
+            or session.st.turn == playerside
+            or botbusy
+        then
             return
         end
         botbusy = true
@@ -396,33 +397,39 @@ local function createboard()
         local gen = botgen
         local cursess = session
         local fen, ucis = cursess:searchargs()
-        task.spawn(function()
-            task.wait(0.15)
-            if not running or botgen ~= gen or res.session ~= cursess or cursess.over then
-                botbusy = false
-                return
-            end
-            local best = engine.think(fen, ucis, { rating = 2000 }, {
-                cancelled = function()
-                    return not running or botgen ~= gen or res.session ~= cursess or cursess.over
-                end,
-            })
-            botbusy = false
-            if not running or botgen ~= gen or res.session ~= cursess or cursess.over then
-                return
-            end
-            if best and rules.applyuci(cursess.st, best) then
-                table.insert(cursess.ucis, best)
-                cursess.lastfrom = rules.algtoidx(string.sub(best, 1, 2))
-                cursess.lastto = rules.algtoidx(string.sub(best, 3, 4))
-                local stres = rules.status(cursess.st)
-                if stres then
-                    cursess.over = true
-                    cursess.result = stres
+        table.insert(
+            threads,
+            task.spawn(function()
+                task.wait(0.15)
+                if not running or botgen ~= gen or res.session ~= cursess or cursess.over then
+                    botbusy = false
+                    return
                 end
-                render()
-            end
-        end)
+                local best = engine.think(fen, ucis, { rating = 2000 }, {
+                    cancelled = function()
+                        return not running
+                            or botgen ~= gen
+                            or res.session ~= cursess
+                            or cursess.over
+                    end,
+                })
+                botbusy = false
+                if not running or botgen ~= gen or res.session ~= cursess or cursess.over then
+                    return
+                end
+                if best and rules.applyuci(cursess.st, best) then
+                    table.insert(cursess.ucis, best)
+                    cursess.lastfrom = rules.algtoidx(string.sub(best, 1, 2))
+                    cursess.lastto = rules.algtoidx(string.sub(best, 3, 4))
+                    local stres = rules.status(cursess.st)
+                    if stres then
+                        cursess.over = true
+                        cursess.result = stres
+                    end
+                    render()
+                end
+            end)
+        )
     end
 
     local function openpromo(moves)
@@ -509,6 +516,13 @@ local function createboard()
             end
             dots[idx].Visible = legalmap[idx] == true
         end
+
+        for i = 1, 8 do
+            ranklabels[i].Text = tostring(flipped and i or (9 - i))
+            local fi = flipped and (9 - i) or i
+            filelabels[i].Text = string.sub(files, fi, fi)
+        end
+
         btitle.Text = session.result and ("chess: " .. session.result) or "chess board"
     end
 
@@ -566,9 +580,10 @@ local function createboard()
         dot.Size = UDim2.fromOffset(12, 12)
         dot.AnchorPoint = Vector2.new(0.5, 0.5)
         dot.Position = UDim2.fromScale(0.5, 0.5)
-        dot.BackgroundColor3 = Color3.fromRGB(30, 34, 42)
+        dot.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
         dot.BackgroundTransparency = 0.45
         dot.BorderSizePixel = 0
+        dot.Active = false
         dot.Visible = false
         dot.ZIndex = 5
         dot.Parent = sq
@@ -578,6 +593,36 @@ local function createboard()
         addconn(sq.Activated, function()
             clickedsquare(idx)
         end)
+    end
+
+    for i = 1, 8 do
+        local rl = Instance.new("TextLabel")
+        rl.Size = UDim2.fromOffset(10, 12)
+        rl.Position = UDim2.fromOffset(2, (i - 1) * sqsize + 1)
+        rl.BackgroundTransparency = 1
+        rl.Font = Enum.Font.Code
+        rl.TextSize = 10
+        rl.TextColor3 = Color3.fromRGB(30, 32, 38)
+        rl.TextTransparency = 0.25
+        rl.TextXAlignment = Enum.TextXAlignment.Left
+        rl.Active = false
+        rl.ZIndex = 8
+        rl.Parent = grid
+        ranklabels[i] = rl
+
+        local fl = Instance.new("TextLabel")
+        fl.Size = UDim2.fromOffset(10, 12)
+        fl.Position = UDim2.fromOffset(i * sqsize - 11, boardpx - 12)
+        fl.BackgroundTransparency = 1
+        fl.Font = Enum.Font.Code
+        fl.TextSize = 10
+        fl.TextColor3 = Color3.fromRGB(30, 32, 38)
+        fl.TextTransparency = 0.25
+        fl.TextXAlignment = Enum.TextXAlignment.Right
+        fl.Active = false
+        fl.ZIndex = 8
+        fl.Parent = grid
+        filelabels[i] = fl
     end
 
     local function resetgame(newkind)
@@ -616,6 +661,9 @@ local function createboard()
         if #session.ucis == 0 then
             return
         end
+        if session.kind == "bot" and playerside == -1 and #session.ucis == 1 then
+            return
+        end
         botgen += 1
         botbusy = false
         clearpromo()
@@ -634,6 +682,7 @@ local function createboard()
         session.lastfrom = last and rules.algtoidx(string.sub(last, 1, 2)) or nil
         session.lastto = last and rules.algtoidx(string.sub(last, 3, 4)) or nil
         render()
+        maybebotmove()
     end)
 
     addconn(newbtn.Activated, function()
@@ -648,6 +697,13 @@ local function createboard()
         local maxx = math.max(0, vp.X - frame.AbsoluteSize.X)
         local maxy = math.max(0, vp.Y - frame.AbsoluteSize.Y)
         frame.Position = UDim2.fromOffset(math.clamp(x, 0, maxx), math.clamp(y, 0, maxy))
+    end
+
+    local bcam = worksvc.CurrentCamera
+    if bcam then
+        addconn(bcam:GetPropertyChangedSignal("ViewportSize"), function()
+            clampboard(frame.Position.X.Offset, frame.Position.Y.Offset)
+        end)
     end
 
     local bdrag = false
@@ -803,7 +859,6 @@ local function drawarrow(tag, move, color)
     if type(move) ~= "string" or #move < 4 or not app.board then
         return
     end
-    activearrow = { tag = tag, move = move, color = color }
     local fromsq, tosq = string.sub(move, 1, 2), string.sub(move, 3, 4)
     pcall(function()
         app.board:setarrow(tag, rules.algtoidx(fromsq), rules.algtoidx(tosq), color, 0.2)
@@ -823,67 +878,6 @@ if cam then
     addconn(cam:GetPropertyChangedSignal("ViewportSize"), function()
         clamppos(panel.Position.X.Offset, panel.Position.Y.Offset)
     end)
-end
-
-local function hookboard()
-    if not app.board then
-        return
-    end
-
-    local overlay = app.board.overlaylayer
-    if overlay and overlay ~= hookedoverlay then
-        hookedoverlay = overlay
-        addconn(overlay.ChildAdded, function(child)
-            if not running or child.Name ~= "PromoColumn" or not currentpromo then
-                return
-            end
-            local code = promomap[string.lower(currentpromo)]
-            if not code then
-                return
-            end
-            task.spawn(function()
-                local btn = child:WaitForChild("Choice" .. code, 2)
-                if not running or not btn or not btn.Parent then
-                    return
-                end
-                local function applyhl()
-                    if not running or not btn or not btn.Parent then
-                        return
-                    end
-                    if btn.BackgroundColor3 ~= colorbest then
-                        btn.BackgroundColor3 = colorbest
-                    end
-                    if btn.BackgroundTransparency ~= 0.2 then
-                        btn.BackgroundTransparency = 0.2
-                    end
-                end
-                applyhl()
-                addconn(btn:GetPropertyChangedSignal("BackgroundColor3"), applyhl)
-                addconn(btn:GetPropertyChangedSignal("BackgroundTransparency"), applyhl)
-            end)
-        end)
-    end
-
-    local arrowlayer = app.board.arrowlayer
-    if arrowlayer and arrowlayer ~= hookedarrows then
-        hookedarrows = arrowlayer
-        addconn(arrowlayer.ChildRemoved, function()
-            if not running or not activearrow then
-                return
-            end
-            task.defer(function()
-                if
-                    running
-                    and activearrow
-                    and app.board
-                    and app.board.arrows
-                    and not app.board.arrows[activearrow.tag]
-                then
-                    drawarrow(activearrow.tag, activearrow.move, activearrow.color)
-                end
-            end)
-        end)
-    end
 end
 
 local function resetturn()
@@ -980,8 +974,6 @@ local function runthink(session, movecount, token)
 end
 
 local function step()
-    hookboard()
-
     local session = app.session
     if
         not session
@@ -1044,10 +1036,9 @@ local function step()
         end
 
         if ok and type(bestmove) == "string" and #bestmove >= 4 then
-            local promo = string.sub(bestmove, 5, 5)
-            currentpromo = promo ~= "" and promo or nil
             drawarrow("ubest", bestmove, colorbest)
             local whereitwas, whereitgoes = string.sub(bestmove, 1, 2), string.sub(bestmove, 3, 4)
+            local promo = string.sub(bestmove, 5, 5)
             setstatus(
                 promo ~= ""
                         and (whereitwas .. " > " .. whereitgoes .. " (" .. string.upper(promo) .. ")")
