@@ -735,7 +735,17 @@ end
 function engine.think(fen, ucis, opts, ctrl)
     local rating = (opts and opts.rating) or 2000
     local prof = profiles[rating] or profiles[2000]
-    local st = rules.fromucis(fen, ucis)
+    local st = rules.fromfen(fen)
+    local history = {}
+    history[boardkey(st)] = 1
+    if type(ucis) == "table" then
+        for i = 1, #ucis do
+            if rules.applyuci(st, ucis[i]) then
+                local hk = boardkey(st)
+                history[hk] = (history[hk] or 0) + 1
+            end
+        end
+    end
     local rootmoves = rules.genmoves(st, false)
     if #rootmoves == 0 then
         return nil
@@ -748,12 +758,17 @@ function engine.think(fen, ucis, opts, ctrl)
     local cancelled = ctrl and ctrl.cancelled
     local aborted = false
     local nodes = 0
+    local curdepth = 1
     local tt = {}
 
     local function checkstop()
         nodes += 1
         if nodes % 512 == 0 then
-            if (cancelled and cancelled()) or os.clock() >= deadline then
+            if cancelled and cancelled() then
+                aborted = true
+                return true
+            end
+            if curdepth > 1 and os.clock() >= deadline then
                 aborted = true
                 return true
             end
@@ -804,16 +819,25 @@ function engine.think(fen, ucis, opts, ctrl)
         if checkstop() then
             return 0
         end
-        local origalpha = alpha
         local bkey = boardkey(st)
+        if ply > 0 and (history[bkey] or 0) >= 2 then
+            return 0
+        end
+        local origalpha = alpha
         local entry = tt[bkey]
         if entry and entry.depth >= depth then
+            local esc = entry.score
+            if esc > 18000 then
+                esc -= ply
+            elseif esc < -18000 then
+                esc += ply
+            end
             if entry.flag == 0 then
-                return entry.score
-            elseif entry.flag == 1 and entry.score >= beta then
-                return entry.score
-            elseif entry.flag == 2 and entry.score <= alpha then
-                return entry.score
+                return esc
+            elseif entry.flag == 1 and esc >= beta then
+                return esc
+            elseif entry.flag == 2 and esc <= alpha then
+                return esc
             end
         end
 
@@ -833,12 +857,14 @@ function engine.think(fen, ucis, opts, ctrl)
         local bestscore = -30000
         local bestm = moves[1]
 
+        history[bkey] = (history[bkey] or 0) + 1
         for i = 1, #moves do
             local m = moves[i]
             local u = rules.makemove(st, m)
             local sc = -negamax(depth - 1, -beta, -alpha, ply + 1)
             rules.unmakemove(st, u)
             if aborted then
+                history[bkey] -= 1
                 return 0
             end
             if sc > bestscore then
@@ -852,6 +878,7 @@ function engine.think(fen, ucis, opts, ctrl)
                 break
             end
         end
+        history[bkey] -= 1
 
         local flag = 0
         if bestscore <= origalpha then
@@ -859,7 +886,13 @@ function engine.think(fen, ucis, opts, ctrl)
         elseif bestscore >= beta then
             flag = 1
         end
-        tt[bkey] = { depth = depth, score = bestscore, flag = flag, best = movekey(bestm) }
+        local storescore = bestscore
+        if storescore > 18000 then
+            storescore += ply
+        elseif storescore < -18000 then
+            storescore -= ply
+        end
+        tt[bkey] = { depth = depth, score = storescore, flag = flag, best = movekey(bestm) }
         return bestscore
     end
 
@@ -869,6 +902,7 @@ function engine.think(fen, ucis, opts, ctrl)
     local rootscores = {}
 
     for d = 1, prof.depth do
+        curdepth = d
         ordermoves(st, rootmoves, bestkey)
         local curbest = rootmoves[1]
         local curscore = -30000
