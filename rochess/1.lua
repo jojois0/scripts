@@ -456,6 +456,108 @@ local function parsecapidata(data)
     return nil, nil
 end
 
+local function runchessapi(fen, depth, sexsision, movecount, token)
+    local done = false
+    local okreq, res = false, nil
+    local thinkms = depth <= 12 and 50 or (depth <= 15 and 80 or 100)
+
+    task.spawn(function()
+        okreq, res = pcall(function()
+            return httprequest({
+                Url = "https://chess-api.com/v1",
+                Method = "POST",
+                Headers = {
+                    ["Content-Type"] = "application/json",
+                },
+                Body = httpservice:JSONEncode({
+                    fen = fen,
+                    depth = depth,
+                    maxThinkingTime = thinkms,
+                }),
+            })
+        end)
+        done = true
+    end)
+
+    local start = os.clock()
+    while not done and isvalid(sexsision, movecount, token) do
+        if os.clock() - start >= 5.0 then
+            warn("[move assist] sf: chess-api timed out")
+            return false, nil, nil
+        end
+        task.wait(0.02)
+    end
+
+    if not done or not isvalid(sexsision, movecount, token) then
+        return false, nil, nil
+    end
+
+    if not okreq or type(res) ~= "table" or (res.StatusCode and res.StatusCode ~= 200) or type(res.Body) ~= "string" or res.Body == "" then
+        warn("[move assist] sf: chess-api failed:", okreq and (res and res.StatusCode) or res)
+        return false, nil, nil
+    end
+
+    local okjson, data = pcall(function()
+        return httpservice:JSONDecode(res.Body)
+    end)
+    if not okjson or type(data) ~= "table" then
+        return false, nil, nil
+    end
+
+    local move, reply = parsecapidata(data)
+    if move then
+        return true, move, reply
+    end
+    return false, nil, nil
+end
+
+local function runsfonline(fen, depth, sexsision, movecount, token)
+    local done = false
+    local okreq, res = false, nil
+    local url = "https://stockfish.online/api/s/v2.php?fen=" .. httpservice:UrlEncode(fen) .. "&depth=" .. tostring(math.clamp(depth, 1, 15))
+
+    task.spawn(function()
+        okreq, res = pcall(function()
+            return httprequest({
+                Url = url,
+                Method = "GET",
+            })
+        end)
+        done = true
+    end)
+
+    local start = os.clock()
+    while not done and isvalid(sexsision, movecount, token) do
+        if os.clock() - start >= 4.0 then
+            warn("[move assist] sf: stockfish.online timed out")
+            return false, nil, nil
+        end
+        task.wait(0.02)
+    end
+
+    if not done or not isvalid(sexsision, movecount, token) then
+        return false, nil, nil
+    end
+
+    if not okreq or type(res) ~= "table" or (res.StatusCode and res.StatusCode ~= 200) or type(res.Body) ~= "string" or res.Body == "" then
+        return false, nil, nil
+    end
+
+    local okjson, data = pcall(function()
+        return httpservice:JSONDecode(res.Body)
+    end)
+    if not okjson or type(data) ~= "table" or not data.success or type(data.bestmove) ~= "string" then
+        return false, nil, nil
+    end
+
+    local move = data.bestmove:match("bestmove%s+(%S+)")
+    local reply = data.bestmove:match("ponder%s+(%S+)")
+    if type(move) == "string" and #move >= 4 and move ~= "(none)" then
+        return true, move, (type(reply) == "string" and #reply >= 4 and reply ~= "(none)") and reply or nil
+    end
+    return false, nil, nil
+end
+
 local function runstockfish(sexsision, movecount, token)
     if not httprequest then
         warn("[move assist] sf: no http request function")
@@ -472,72 +574,16 @@ local function runstockfish(sexsision, movecount, token)
     end
 
     local depth = sfdepths[depthidx] or 12
-    local done = false
-    local okreq, res = false, nil
-
-    task.spawn(function()
-        okreq, res = pcall(function()
-            return httprequest({
-                Url = "https://chess-api.com/v1",
-                Method = "POST",
-                Headers = {
-                    ["Content-Type"] = "application/json",
-                    ["Accept"] = "application/json",
-                    ["User-Agent"] = "Mozilla/5.0",
-                },
-                Body = httpservice:JSONEncode({
-                    fen = fen,
-                    depth = depth,
-                    maxThinkingTime = 100,
-                }),
-            })
-        end)
-        done = true
-    end)
-
-    local start = os.clock()
-    while not done and isvalid(sexsision, movecount, token) do
-        if os.clock() - start >= 2.5 then
-            warn("[move assist] sf: request timed out")
-            return false, nil, nil
-        end
-        task.wait(0.02)
-    end
-
-    if not done or not isvalid(sexsision, movecount, token) then
-        return false, nil, nil
-    end
-
-    if not okreq or type(res) ~= "table" then
-        warn("[move assist] sf: request error:", res)
-        return false, nil, nil
-    end
-
-    if res.StatusCode and res.StatusCode ~= 200 then
-        warn("[move assist] sf: http", res.StatusCode, tostring(res.Body):sub(1, 120))
-        return false, nil, nil
-    end
-
-    if type(res.Body) ~= "string" or res.Body == "" then
-        warn("[move assist] sf: empty response body")
-        return false, nil, nil
-    end
-
-    local okjson, data = pcall(function()
-        return httpservice:JSONDecode(res.Body)
-    end)
-    if not okjson or type(data) ~= "table" then
-        warn("[move assist] sf: invalid json:", res.Body:sub(1, 120))
-        return false, nil, nil
-    end
-
-    local move, reply = parsecapidata(data)
-    if move then
+    local ok, move, reply = runchessapi(fen, depth, sexsision, movecount, token)
+    if ok and move then
         return true, move, reply
     end
 
-    warn("[move assist] sf: no move in response:", res.Body:sub(1, 120))
-    return false, nil, nil
+    if not isvalid(sexsision, movecount, token) then
+        return false, nil, nil
+    end
+
+    return runsfonline(fen, depth, sexsision, movecount, token)
 end
 
 local function runvortex(sexsision, movecount, token, extrauci)
