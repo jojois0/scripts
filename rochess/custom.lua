@@ -53,9 +53,9 @@ local dragstart      = nil
 local panelstartpos  = nil
 local connections    = {}
 local ratings        = { 1600, 2000, 2500, 3000 }
-local sfdepths       = { 4, 6, 8, 10, 12, 15, 18, 20 }
+local sfelos         = { 1600, 2000, 2500, 3000, "max" }
 local ratingidx      = 1
-local depthidx       = 5
+local sfeloidx       = 3
 local usestockfish   = false
 local showthreat     = true
 local running        = true
@@ -209,7 +209,7 @@ end
 
 local function updateratingtext()
     if usestockfish then
-        ratingbtn.Text = "d" .. tostring(sfdepths[depthidx])
+        ratingbtn.Text = tostring(sfelos[sfeloidx])
     else
         ratingbtn.Text = tostring(ratings[ratingidx])
     end
@@ -366,7 +366,7 @@ end))
 
 table.insert(connections, ratingbtn.Activated:Connect(function()
     if usestockfish then
-        depthidx = (depthidx % #sfdepths) + 1
+        sfeloidx = (sfeloidx % #sfelos) + 1
     else
         ratingidx = (ratingidx % #ratings) + 1
     end
@@ -450,7 +450,7 @@ local function runstockfish(sexsision, movecount, token)
         return false, nil, nil
     end
 
-    local depth = sfdepths[depthidx] or 12
+    local elo = sfelos[sfeloidx] or "max"
     local done = false
     local okreq, res = false, nil
 
@@ -464,7 +464,7 @@ local function runstockfish(sexsision, movecount, token)
                 },
                 Body = httpservice:JSONEncode({
                     fen = fen,
-                    depth = depth,
+                    elo = elo,
                 }),
             })
         end)
@@ -599,7 +599,7 @@ local function step()
 
     local ucis = table.clone(sexsision.ucis)
     local linekey = table.concat(ucis, " ")
-    local cfgtag = usestockfish and ("sf|" .. sfdepths[depthidx]) or ("vb|" .. ratings[ratingidx])
+    local cfgtag = usestockfish and ("sf|" .. tostring(sfelos[sfeloidx])) or ("vb|" .. tostring(ratings[ratingidx]))
     local cachekey = cfgtag .. "|" .. linekey
     local bookmove = getbookmove(sexsision, ucis)
 
