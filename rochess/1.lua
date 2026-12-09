@@ -4,6 +4,11 @@ end
 
 local cloneref = cloneref or function(o) return o end
 local queue_on_teleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+local httprequest = request or http_request or (http and http.request) or (syn and syn.request)
+local wsconnect = (WebSocket and WebSocket.connect)
+    or (syn and syn.websocket and syn.websocket.connect)
+    or (fluxus and fluxus.websocket and fluxus.websocket.connect)
+    or (websocket and websocket.connect)
 local genv = (getgenv and getgenv()) or _G
 
 if type(genv.moveassist_cleanup) == "function" then
@@ -29,6 +34,7 @@ local services = setmetatable({}, {
 local players = services.Players
 local userinputservice = services.UserInputService
 local replicatedstorage = services.ReplicatedStorage
+local httpservice = services.HttpService
 local worksvc = services.Workspace
 local localplayer = players.LocalPlayer
 
@@ -41,17 +47,22 @@ local lasttimeplayed = -1
 local lastturn       = nil
 local currentpromo   = nil
 local activearrow    = nil
+local pondercache    = {}
 local thinktoken     = 0
 local hookedoverlay  = nil
 local hookedarrows   = nil
+local sfws           = nil
+local wspending      = nil
 local dragging       = false
 local draginput      = nil
 local dragstart      = nil
 local panelstartpos  = nil
 local connections    = {}
 local ratings        = { 1600, 2000, 2500, 3000 }
+local sfdepths       = { 4, 6, 8, 10, 12, 15, 18 }
 local ratingidx      = 1
-local allowallmodes  = true
+local depthidx       = 5
+local usestockfish   = false
 local showthreat     = true
 local running        = true
 
@@ -151,15 +162,15 @@ threatbtn.TextColor3 = colorbest
 threatbtn.Text = "t"
 threatbtn.Parent = titlebar
 
-local modebtn = Instance.new("TextButton")
-modebtn.Size = UDim2.fromOffset(28, 22)
-modebtn.Position = UDim2.new(1, -84, 0, 0)
-modebtn.BackgroundTransparency = 1
-modebtn.Font = Enum.Font.Code
-modebtn.TextSize = 12
-modebtn.TextColor3 = Color3.fromRGB(160, 160, 160)
-modebtn.Text = "all"
-modebtn.Parent = titlebar
+local engbtn = Instance.new("TextButton")
+engbtn.Size = UDim2.fromOffset(28, 22)
+engbtn.Position = UDim2.new(1, -84, 0, 0)
+engbtn.BackgroundTransparency = 1
+engbtn.Font = Enum.Font.Code
+engbtn.TextSize = 12
+engbtn.TextColor3 = Color3.fromRGB(160, 160, 160)
+engbtn.Text = "vb"
+engbtn.Parent = titlebar
 
 local ratingbtn = Instance.new("TextButton")
 ratingbtn.Size = UDim2.fromOffset(36, 22)
@@ -201,6 +212,14 @@ local function setstatus(txt)
     end)
 end
 
+local function updateratingtext()
+    if usestockfish then
+        ratingbtn.Text = "d" .. tostring(sfdepths[depthidx])
+    else
+        ratingbtn.Text = tostring(ratings[ratingidx])
+    end
+end
+
 local function cleararrows()
     currentpromo = nil
     activearrow = nil
@@ -223,12 +242,28 @@ local function drawarrow(tag, move, color)
     end)
 end
 
+local function closesfws()
+    if wspending then
+        wspending.done = true
+        wspending = nil
+    end
+    if sfws then
+        local old = sfws
+        sfws = nil
+        pcall(function()
+            old:Close()
+        end)
+    end
+end
+
 local function cleanup()
     if not running then
         return
     end
     running = false
     thinktoken = thinktoken + 1
+    closesfws()
+    table.clear(pondercache)
     cleararrows()
     for _, c in ipairs(connections) do
         pcall(function()
@@ -318,6 +353,11 @@ end
 
 local function resetturn()
     thinktoken = thinktoken + 1
+    if wspending then
+        wspending.done = true
+        wspending = nil
+    end
+    table.clear(pondercache)
     cleararrows()
     lasttimeplayed = -1
     lastturn = nil
@@ -325,21 +365,36 @@ end
 
 table.insert(connections, recalcbtn.Activated:Connect(resetturn))
 
+table.insert(connections, userinputservice.InputBegan:Connect(function(input, gp)
+    if gp or not userinputservice.KeyboardEnabled or userinputservice:GetFocusedTextBox() then
+        return
+    end
+    if input.KeyCode == Enum.KeyCode.R then
+        resetturn()
+    end
+end))
+
 table.insert(connections, threatbtn.Activated:Connect(function()
     showthreat = not showthreat
     threatbtn.TextColor3 = showthreat and colorbest or Color3.fromRGB(95, 95, 100)
     resetturn()
 end))
 
-table.insert(connections, modebtn.Activated:Connect(function()
-    allowallmodes = not allowallmodes
-    modebtn.Text = allowallmodes and "all" or "onl"
+table.insert(connections, engbtn.Activated:Connect(function()
+    usestockfish = not usestockfish
+    engbtn.Text = usestockfish and "sf" or "vb"
+    engbtn.TextColor3 = usestockfish and colorbest or Color3.fromRGB(160, 160, 160)
+    updateratingtext()
     resetturn()
 end))
 
 table.insert(connections, ratingbtn.Activated:Connect(function()
-    ratingidx = (ratingidx % #ratings) + 1
-    ratingbtn.Text = tostring(ratings[ratingidx])
+    if usestockfish then
+        depthidx = (depthidx % #sfdepths) + 1
+    else
+        ratingidx = (ratingidx % #ratings) + 1
+    end
+    updateratingtext()
     resetturn()
 end))
 
@@ -368,6 +423,20 @@ end))
 
 table.insert(connections, close.Activated:Connect(cleanup))
 
+local function isendgame()
+    local pos = app.board and app.board.position
+    if type(pos) ~= "table" then
+        return false
+    end
+    local count = 0
+    for i = 1, 64 do
+        if pos[i] and pos[i] ~= 0 then
+            count = count + 1
+        end
+    end
+    return count > 0 and count <= 12
+end
+
 local function getbookmove(sexsision, ucis)
     if sexsision.startFen and sexsision.startFen ~= "" and sexsision.startFen ~= startfen then
         return nil
@@ -375,19 +444,207 @@ local function getbookmove(sexsision, ucis)
     return openingbook[table.concat(ucis, " ")]
 end
 
-local function runthink(sexsision, movecount, token)
+local function parsecapidata(data)
+    if type(data) ~= "table" then
+        return nil, nil
+    end
+    local move = data.move
+    if type(move) ~= "string" or #move < 4 then
+        if type(data.from) == "string" and type(data.to) == "string" then
+            move = data.from .. data.to .. (type(data.promotion) == "string" and data.promotion or "")
+        end
+    end
+    local reply = type(data.continuationArr) == "table" and data.continuationArr[1] or nil
+    if type(move) == "string" and #move >= 4 then
+        return move, reply
+    end
+    return nil, nil
+end
+
+local function connectsfws()
+    if sfws then
+        return sfws
+    end
+    if not wsconnect then
+        return nil
+    end
+
+    local ok, ws = pcall(wsconnect, "wss://chess-api.com/v1")
+    if not ok or not ws then
+        return nil
+    end
+
+    sfws = ws
+    ws.OnMessage:Connect(function(msg)
+        if not running or sfws ~= ws or not wspending or wspending.done then
+            return
+        end
+        local okjson, data = pcall(function()
+            return httpservice:JSONDecode(msg)
+        end)
+        if not okjson or type(data) ~= "table" then
+            return
+        end
+        if data.taskId and data.taskId ~= wspending.id then
+            return
+        end
+
+        local move, reply = parsecapidata(data)
+        if move then
+            wspending.move = move
+            wspending.reply = reply
+        end
+        if data.type == "bestmove" or data.type == "error" then
+            wspending.done = true
+        end
+    end)
+
+    ws.OnClose:Connect(function()
+        if sfws == ws then
+            sfws = nil
+        end
+        if wspending then
+            wspending.done = true
+        end
+    end)
+
+    return ws
+end
+
+local function runstockfishws(fen, depth, sexsision, movecount, token)
+    local ws = connectsfws()
+    if not ws then
+        return false, nil, nil
+    end
+
+    local req = {
+        id = tostring(token) .. "_" .. tostring(math.floor(os.clock() * 1000)),
+        done = false,
+        move = nil,
+        reply = nil,
+    }
+    wspending = req
+
+    local oksend = pcall(function()
+        ws:Send(httpservice:JSONEncode({
+            fen = fen,
+            depth = depth,
+            maxThinkingTime = 100,
+            taskId = req.id,
+        }))
+    end)
+
+    if not oksend then
+        closesfws()
+        return false, nil, nil
+    end
+
+    local start = os.clock()
+    while not req.done and running and thinktoken == token and app.session == sexsision and type(sexsision.ucis) == "table" and #sexsision.ucis == movecount do
+        if os.clock() - start >= 2.5 then
+            break
+        end
+        task.wait(0.02)
+    end
+
+    if wspending == req then
+        wspending = nil
+    end
+
+    if req.move then
+        return true, req.move, req.reply
+    end
+    return false, nil, nil
+end
+
+local function runstockfishhttp(fen, depth)
+    if not httprequest then
+        return false, nil, nil
+    end
+
+    local okreq, res = pcall(function()
+        return httprequest({
+            Url = "https://chess-api.com/v1",
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+            },
+            Body = httpservice:JSONEncode({
+                fen = fen,
+                depth = depth,
+                maxThinkingTime = 100,
+            }),
+        })
+    end)
+
+    if not okreq or type(res) ~= "table" or type(res.Body) ~= "string" then
+        return false, nil, nil
+    end
+
+    local okjson, data = pcall(function()
+        return httpservice:JSONDecode(res.Body)
+    end)
+    if not okjson then
+        return false, nil, nil
+    end
+
+    local move, reply = parsecapidata(data)
+    if move then
+        return true, move, reply
+    end
+    return false, nil, nil
+end
+
+local function runstockfish(sexsision, movecount, token)
+    if sexsision.variant or not sexsision.engine then
+        return false, nil, nil
+    end
+
+    local okfen, fen = pcall(function()
+        return sexsision.engine:getFen()
+    end)
+    if not okfen or type(fen) ~= "string" or fen == "" then
+        return false, nil, nil
+    end
+
+    local depth = sfdepths[depthidx] or 12
+    local okws, wsmove, wsreply = runstockfishws(fen, depth, sexsision, movecount, token)
+    if okws and wsmove then
+        return true, wsmove, wsreply
+    end
+
+    if not running or thinktoken ~= token or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
+        return false, nil, nil
+    end
+
+    return runstockfishhttp(fen, depth)
+end
+
+local function runvortex(sexsision, movecount, token, extrauci)
     local fen, ucis
     if type(sexsision.searchArgs) == "function" then
         local ok, f, u = pcall(function()
             return sexsision:searchArgs()
         end)
-        if ok then
-            fen, ucis = f, u
+        if ok and type(u) == "table" then
+            fen, ucis = f, table.clone(u)
         end
     end
     if not ucis then
         fen = sexsision.startFen
         ucis = table.clone(sexsision.ucis)
+    end
+    if extrauci then
+        table.insert(ucis, extrauci)
+    end
+
+    if isendgame() and type(mastermindbotplayer.analyse) == "function" then
+        local ok, res = pcall(function()
+            return mastermindbotplayer.analyse(fen, ucis, 0.8, 14)
+        end)
+        if ok and type(res) == "table" and type(res.best) == "string" and #res.best >= 4 then
+            return true, res.best
+        end
     end
 
     return pcall(function()
@@ -399,19 +656,35 @@ local function runthink(sexsision, movecount, token)
     end)
 end
 
+local function runengine(sexsision, movecount, token, extrauci)
+    if usestockfish and not extrauci then
+        local ok, move, reply = runstockfish(sexsision, movecount, token)
+        if ok and move then
+            return true, move, reply
+        end
+    end
+    local ok, move = runvortex(sexsision, movecount, token, extrauci)
+    return ok, move, nil
+end
+
 local function step()
     hookboard()
 
     local sexsision = app.session
-    if not sexsision or (not allowallmodes and sexsision.kind ~= "online") or sexsision.over or type(sexsision.ucis) ~= "table" then
+    if not sexsision or sexsision.kind == "idle" or sexsision.over or type(sexsision.ucis) ~= "table" then
         setstatus("Join a Game")
         if lasttimeplayed ~= -1 or lastturn ~= nil or lastsession ~= nil then
+            table.clear(pondercache)
             cleararrows()
             lastsession = nil
             lasttimeplayed = -1
             lastturn = nil
         end
         return
+    end
+
+    if sexsision ~= lastsession then
+        table.clear(pondercache)
     end
 
     local movecount = #sexsision.ucis
@@ -438,13 +711,17 @@ local function step()
     lastturn = myturn
 
     local ucis = table.clone(sexsision.ucis)
+    local linekey = table.concat(ucis, " ")
+    local cfgtag = usestockfish and ("sf|" .. sfdepths[depthidx]) or ("vb|" .. ratings[ratingidx])
+    local cachekey = cfgtag .. "|" .. linekey
     local bookmove = getbookmove(sexsision, ucis)
 
     if myturn then
-        local ok, bestmove = true, bookmove
+        local cached = pondercache[cachekey]
+        local ok, bestmove = true, bookmove or cached
         if not bestmove then
             setstatus("Thinking...")
-            ok, bestmove = runthink(sexsision, movecount, token)
+            ok, bestmove = runengine(sexsision, movecount, token)
         end
 
         if not running or thinktoken ~= token or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
@@ -467,10 +744,10 @@ local function step()
             return
         end
 
-        local ok, threatmove = true, bookmove
+        local ok, threatmove, sfreply = true, bookmove, nil
         if not threatmove then
             setstatus("Opponent turn...")
-            ok, threatmove = runthink(sexsision, movecount, token)
+            ok, threatmove, sfreply = runengine(sexsision, movecount, token)
         end
 
         if not running or thinktoken ~= token or app.session ~= sexsision or type(sexsision.ucis) ~= "table" or #sexsision.ucis ~= movecount then
@@ -483,6 +760,21 @@ local function step()
             local whereitwas, whereitgoes = threatmove:sub(1, 2), threatmove:sub(3, 4)
             local promo = threatmove:sub(5, 5)
             setstatus(promo ~= "" and ("threat: " .. whereitwas .. " > " .. whereitgoes .. " (" .. promo:upper() .. ")") or ("threat: " .. whereitwas .. " > " .. whereitgoes))
+
+            local ponderline = linekey ~= "" and (linekey .. " " .. threatmove) or threatmove
+            local ponderkey = cfgtag .. "|" .. ponderline
+            if not pondercache[ponderkey] then
+                if type(sfreply) == "string" and #sfreply >= 4 then
+                    pondercache[ponderkey] = sfreply
+                elseif not usestockfish then
+                    local ok2, reply = runvortex(sexsision, movecount, token, threatmove)
+                    if running and thinktoken == token and app.session == sexsision and type(sexsision.ucis) == "table" and #sexsision.ucis == movecount then
+                        if ok2 and type(reply) == "string" and #reply >= 4 then
+                            pondercache[ponderkey] = reply
+                        end
+                    end
+                end
+            end
         else
             setstatus("Wait for your turn")
         end
